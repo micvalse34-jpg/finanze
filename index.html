@@ -455,6 +455,7 @@ function liquidita(entro, soloCorrenti){
   for (const c of ordinati('conti')) {
     if (c.classe !== 'liquidita') continue;
     if (soloCorrenti && c.tipo !== 'corrente') continue;
+    if (entro && c.aperto_il && c.aperto_il > entro) continue;
     const s = ultimoSaldo(c.id, entro), q = quotaConto(c);
     if (!s || q == null) { mancanti.push(c); righe.push({ c, s:null, valore:null, q }); continue; }
     const v = r2(s.importo*q); tot += v; righe.push({ c, s, valore:v, q });
@@ -686,14 +687,34 @@ function chiusura(id){
   const avvisi = [];
   const controlla = (L, dRif, nome) => { for (const r of L.righe) { if (!r.s) avvisi.push('Manca il saldo di “'+r.c.nome+'” per la fotografia del '+dataBreve(dRif)+'.'); else if (giorniTra(parse(r.s.data), parse(dRif)) > tol) avvisi.push('“'+r.c.nome+'”: il saldo usato per il '+dataBreve(dRif)+' è del '+dataBreve(r.s.data)+'.'); } };
   controlla(L0, d0); if (oggi() >= m.fine) controlla(L1, d1);
-  let entrate = 0, investito = 0, segnalate = 0;
-  for (const x of confermati('movimenti')) { if (!nelMese(x.data, m)) continue; if (x.tipo === 'entrata') entrate += x.importo; else if (x.tipo === 'fondo_pensione') investito += x.importo; else if (x.tipo === 'spesa' && !x.fissa) segnalate += x.importo; }
+  /* Entrate e versamenti al fondo dagli estratti importati; i movimenti "entrata" inseriti a mano non contano (decisione del 18/12/2026) */
+  const es = estrattoMese(m); let entrate = es.entrate, investito = es.fondo, segnalate = 0;
+  for (const x of confermati('movimenti')) { if (!nelMese(x.data, m)) continue; if (x.tipo === 'spesa' && !x.fissa) segnalate += x.importo; }
   for (const o of confermati('operazioni')) if (nelMese(o.data, m)) investito += o.importo;
-  const fisse = fisseMese(m).totale; const pronta = oggi() >= m.fine && L0.completo && L1.completo;
+  if (es.manca.length) avvisi.push('Estratti incompleti (dettaglio più sotto): entrate e versamenti al fondo sono letti solo dalla parte importata.');
+  const fisse = fisseMese(m).totale; const pronta = oggi() >= m.fine && L0.completo && L1.completo && !es.bloccanti.length;
   const spesaReale = r2(L0.totale + entrate - investito - L1.totale);
   const nonReg = r2(spesaReale - fisse - segnalate); const bq = bustaQuotidiana();
   const saldoBq = bq ? saldoBusta(bq.id) : null;
-  return { mese:m, L0:L0.totale, L1:L1.totale, d0, d1, entrate:r2(entrate), investito:r2(investito), spesaReale, fisse, segnalate:r2(segnalate), nonRegistrate:nonReg, busta:bq, saldoBusta:saldoBq, saldoDopo: saldoBq == null ? null : r2(saldoBq - Math.max(0, nonReg)), avvisi, pronta, scaduta: oggi() >= m.fine, completi: L0.completo && L1.completo };
+  return { mese:m, L0:L0.totale, L1:L1.totale, d0, d1, entrate:r2(entrate), investito:r2(investito), estratto:es, spesaReale, fisse, segnalate:r2(segnalate), nonRegistrate:nonReg, busta:bq, saldoBusta:saldoBq, saldoDopo: saldoBq == null ? null : r2(saldoBq - Math.max(0, nonReg)), avvisi, pronta, scaduta: oggi() >= m.fine, completi: L0.completo && L1.completo };
+}
+/* Righe degli estratti che entrano nel conto della chiusura (BUDGET §10.3).
+   Entrate: righe con voce “Entrata” dei conti di liquidità, in quota personale, anche straordinarie; data contabile.
+   Fondo pensione: righe “Fondo pensione” (dal 2027 il versamento è in busta paga e non compare più).
+   Bloccanti: righe positive senza voce o in dubbio, che lascerebbero le entrate incomplete. */
+function estrattoMese(m){
+  const liq = id => { const c = S.a.conti[id]; return !!c && c.classe === 'liquidita'; };
+  const entrate = [], fondo = [], bloccanti = [];
+  for (const x of lista('estratto')) {
+    if (!nelMese(x.data, m) || !liq(x.conto) || !contaRiga(x)) continue;
+    const q = x.quota != null ? x.quota : 1, sc = x.scelta || '';
+    if (sc.startsWith('e:')) { if (statoRiga(x) === 'dubbio') bloccanti.push(x); else entrate.push(Object.assign({ quotaImp: r2(x.importo*q) }, x)); continue; }
+    if (sc === 'x:fondo_pensione') { fondo.push(Object.assign({ quotaImp: r2(-x.importo*q) }, x)); continue; }
+    if (x.importo > 0 && (!sc || statoRiga(x) === 'dubbio')) bloccanti.push(x);
+  }
+  const ord = (a,b) => a.data < b.data ? -1 : 1; entrate.sort(ord); fondo.sort(ord); bloccanti.sort(ord);
+  const cop = coperturaMese(m);
+  return { entrate: r2(entrate.reduce((s,x) => s + x.quotaImp, 0)), righeEntrate:entrate, fondo: r2(fondo.reduce((s,x) => s + x.quotaImp, 0)), righeFondo:fondo, bloccanti, manca: cop.manca };
 }
 function meseDaChiudere(){
   const aperti = lista('mesi').filter(x => x.stato === 'aperto').sort((a,b) => a.id < b.id ? -1 : 1);
@@ -903,7 +924,7 @@ function rigaBusta(b){
 function vBudget(){
   const m = meseDi(oggi()), g = giorniAlloStipendio();
   let o = testa(etichettaMese(m)+' · '+gg(g)+' allo stipendio', 'Budget per voce');
-  if (!S.a.mesi[m.id]) o += '<section class="card nota-ambra"><p class="titolino">Il mese non è ancora aperto</p><p class="sotto">Aprendolo registri lo stipendio e ricarichi le voci mensili.</p><button class="btn primario" data-act="sheet" data-sheet="apri_mese">Apri il mese</button></section>';
+  if (!S.a.mesi[m.id]) o += '<section class="card nota-ambra"><p class="titolino">Il mese non è ancora aperto</p><p class="sotto">Aprendolo ricarichi le voci mensili.</p><button class="btn primario" data-act="sheet" data-sheet="apri_mese">Apri il mese</button></section>';
   o += '<section class="card"><h2>Segna una spesa</h2>'+(ui.ultimaSpesa ? '<div class="bolla utente">'+h(ui.ultimaSpesa)+'</div>' : '')+
     '<div class="scrivi"><label class="vh" for="q_spesa">Spesa a parole</label><input id="q_spesa" type="text" data-campo="spesa" data-invio="spesa_parole" placeholder="Es. ho speso 800 € per le vacanze" autocomplete="off">'+
     (S.dett ? '<button class="quadro t-ambra-p" data-act="mic" data-campo="spesa" aria-label="'+(ui.mic.attivo ? 'Ferma la dettatura' : 'Detta')+'">'+ico(ui.mic.attivo && ui.mic.campo === 'spesa' ? 'stop' : 'mic')+'</button>' : '')+
@@ -1006,6 +1027,20 @@ function chiusuraCon(id){
   c.saldoDopo = c.saldoBusta == null ? null : r2(c.saldoBusta - Math.max(0, c.nonRegistrate));
   return c;
 }
+/* Dettaglio delle righe che formano entrate e versamenti al fondo (BUDGET §10.3) */
+function cardEntrateEstratti(c){
+  const es = c.estratto; if (!es) return '';
+  const quota = x => x.quota != null && x.quota !== 1 ? ' · '+fmtNum(x.quota*100, 0)+'%' : '';
+  const rigaE = x => riga(h(x.descrizione)+' <span class="sotto">'+dataBreve(x.data)+' · '+h(nomeConto(x.conto))+quota(x)+(x.straordinaria ? ' · straordinaria' : '')+'</span>', eur(x.quotaImp));
+  const comune = es.righeEntrate.filter(x => (S.a.conti[x.conto]||{}).gruppo === 'comune');
+  let o = '<section class="card"><div class="card-testa"><h2>Entrate dagli estratti</h2><strong class="gr">'+eur0(es.entrate)+'</strong></div>';
+  o += es.righeEntrate.length ? '<details><summary class="link">'+es.righeEntrate.length+(es.righeEntrate.length === 1 ? ' riga' : ' righe')+'</summary><div class="elenco fitto">'+es.righeEntrate.map(rigaE).join('')+'</div></details>' : '<p class="sotto">Nessuna riga con voce “Entrata” nel mese.</p>';
+  if (comune.length) o += '<p class="sotto warn">'+comune.length+(comune.length === 1 ? ' entrata' : ' entrate')+' sul conto comune: controlla che non siano ricariche (vanno in “Tra i tuoi conti”).</p>';
+  if (es.righeFondo.length) o += riga('Versamenti al fondo pensione dagli estratti', eur0(es.fondo))+'<div class="elenco fitto">'+es.righeFondo.map(rigaE).join('')+'</div>';
+  if (es.bloccanti.length) o += '<p class="titolino warn">'+es.bloccanti.length+(es.bloccanti.length === 1 ? ' entrata' : ' entrate')+' senza voce o in dubbio: la chiusura aspetta</p><div class="elenco fitto">'+es.bloccanti.map(x => riga(h(x.descrizione)+' <span class="sotto">'+dataBreve(x.data)+' · '+h(nomeConto(x.conto))+'</span>', eur(x.importo))).join('')+'</div><button class="btn" data-go="estratto">Assegna le righe</button>';
+  if (S.a.mesi[c.mese.id] && lista('movimenti').some(x => x.tipo === 'entrata' && x.stato !== 'non_confermato' && nelMese(x.data, c.mese))) o += '<p class="sotto">Le entrate inserite a mano in questo mese non contano: vale l’importo degli estratti.</p>';
+  return o + fonteRiga('Entrate: righe con voce “Entrata”, in quota personale, secondo la data contabile; giroconti, soldi di altri, resi e ricariche della prepagata esclusi; assegno unico e bonus nido sono già nelle uscite fisse. Regola: BUDGET §10.3.')+'</section>';
+}
 function vChiusura(){
   const daCh = meseDaChiudere(), id = daCh || meseDi(oggi()).id, c = chiusuraCon(id), m = c.mese, md = S.a.mesi[id];
   let o = testa(etichettaMese(m), 'Chiusura del mese', ['budget','Budget']);
@@ -1014,13 +1049,14 @@ function vChiusura(){
   if (c.avvisi.length) o += '<section class="card nota-ambra"><p class="titolino">Saldi da controllare</p>'+c.avvisi.map(a => '<p class="sotto">'+h(a)+'</p>').join('')+'</section>';
   const inp = (k, v) => '<input class="mini" id="c_'+k+'" inputmode="decimal" data-chius="'+k+'" value="'+h(ui.chius[k] != null ? ui.chius[k] : fmtNum(v, Math.abs(v-Math.round(v)) > 0.004 ? 2 : 0))+'" aria-label="'+k+'">';
   o += '<section class="card"><h2>Il conto</h2>'+riga('Liquidità il '+dataBreve(c.d0), c.completi || c.L0 ? eur0(c.L0) : '—')+riga('+ Entrate del mese', inp('entrate', c.entrate))+riga('− Investito o versato al fondo', inp('investito', c.investito))+riga('− Liquidità il '+dataBreve(c.d1), c.scaduta ? eur0(c.L1) : '<span class="sotto">'+eur0(c.L1)+' a oggi</span>')+'<hr>'+riga('<b>Spesa reale</b>', '<b>'+eur0(c.spesaReale)+'</b>')+'</section>';
+  o += cardEntrateEstratti(c);
   o += '<section class="card"><h2>Dove sono andati</h2>'+riga('Uscite fisse', inp('fisse', c.fisse))+riga('Spese che mi hai segnalato', eur0(c.segnalate))+riga('<b>Spese non registrate</b>', '<b>'+eur0(c.nonRegistrate)+'</b>', c.nonRegistrate > 0 ? 'rosso' : '')+'</section>';
   if (c.busta) {
     if (c.nonRegistrate < 0) o += '<section class="card"><p class="titolino">Avanzo di '+eur0(-c.nonRegistrate)+'</p><p class="sotto">La spesa reale è più bassa di uscite fisse e spese segnalate. I documenti non dicono dove va l’avanzo: l’app non lo attribuisce a nessuna voce.</p></section>';
     else if (c.saldoDopo < 0) o += '<section class="card nota-ambra"><p class="titolino">“'+h(c.busta.nome)+'” chiude a '+eur0(c.saldoDopo)+'</p><p class="sotto">Le spese non registrate finiscono in questa voce. Come vuoi recuperare?</p><div class="bottoni colonna"><button class="btn'+(ui.chius.recupero !== 'importo' ? ' scelto' : '')+'" data-act="recupero" data-v="mese">Scalo '+eur0(-c.saldoDopo)+' dal mese prossimo</button><button class="btn'+(ui.chius.recupero === 'importo' ? ' scelto' : '')+'" data-act="recupero" data-v="importo">Correggo il budget della voce</button></div>'+(ui.chius.recupero === 'importo' ? '<p class="sotto">L’importo è una regola del BUDGET §10.2: aggiorna prima il documento, poi il parametro in Dati e regole. La chiusura registra la decisione.</p>' : '')+'</section>';
     else o += '<section class="card"><p class="titolino">“'+h(c.busta.nome)+'” chiude a '+eur0(c.saldoDopo)+'</p><p class="sotto">Quello che avanza passa al mese successivo.</p></section>';
   }
-  o += '<div class="bottoni colonna"><button class="btn primario" data-act="chiudi_mese" data-id="'+id+'"'+(c.pronta ? '' : ' disabled')+'>Conferma la chiusura</button></div>'+(c.pronta ? '' : '<p class="sotto centro">'+(c.scaduta ? 'Servono i saldi di tutti i conti alle due date.' : 'Si può confermare dal '+dataBreve(m.fine)+'.')+'</p>')+(c.scaduta && !c.completi ? '<div class="bottoni colonna"><button class="btn" data-act="chiudi_senza" data-id="'+id+'">Chiudi senza conteggio</button></div><p class="sotto centro">Per il primo mese, se manca la fotografia del 9 precedente: il mese si chiude senza spesa reale e senza scalare le voci.</p>' : '');
+  o += '<div class="bottoni colonna"><button class="btn primario" data-act="chiudi_mese" data-id="'+id+'"'+(c.pronta ? '' : ' disabled')+'>Conferma la chiusura</button></div>'+(c.pronta ? '' : '<p class="sotto centro">'+(!c.scaduta ? 'Si può confermare dal '+dataBreve(m.fine)+'.' : (!c.completi ? 'Servono i saldi di tutti i conti alle due date.' : 'Prima assegna le entrate senza voce o in dubbio.'))+'</p>')+(c.scaduta && !c.completi ? '<div class="bottoni colonna"><button class="btn" data-act="chiudi_senza" data-id="'+id+'">Chiudi senza conteggio</button></div><p class="sotto centro">Per il primo mese, se manca la fotografia del 9 precedente: il mese si chiude senza spesa reale e senza scalare le voci.</p>' : '');
   o += fonteRiga('Spesa reale = liquidità del 9 precedente + entrate − importi investiti o versati al fondo − liquidità del 9. Giroconti esclusi. Regola: BUDGET §10.3.');
   const chiusi = lista('mesi').filter(x => x.stato === 'chiuso').sort((a,b) => a.id < b.id ? 1 : -1).slice(0,6);
   if (chiusi.length) o += '<section class="card"><h2>Mesi chiusi</h2>'+chiusi.map(x => riga(etichettaMese(meseDaId(x.id)), x.senza_conteggio ? 'chiuso senza conteggio' : 'spesa reale '+eur0(x.spesa_reale)+' · non registrate '+eur0(x.non_registrate))).join('')+'</section>';
@@ -1122,8 +1158,8 @@ function foglio(){
     c = '<p class="sotto">'+h(an.fondo||'')+' · comparto '+h(an.comparto||'')+'</p><label>Che cosa registri<select id="f_tipo"><option value="posizione"'+(x.tipo !== 'contributi' ? ' selected' : '')+'>Posizione individuale (valore lordo)</option><option value="contributi"'+(x.tipo === 'contributi' ? ' selected' : '')+'>Progressivo dei contributi deducibili dell’anno (voce 60450)</option></select></label><label>Importo<input id="f_imp" inputmode="decimal" value="'+h(x.posizione != null ? fmtNum(x.posizione,2) : (x.progressivo != null ? fmtNum(x.progressivo,2) : ''))+'"></label><label>Data<input id="f_data" type="date" value="'+h(x.data||iso(oggi()))+'"></label>'; }
   else if (s.tipo === 'fissa') { const x = S.a.spese_fisse[s.id]; t = x.nome;
     c = '<p class="sotto">'+h(x.frequenza)+' · '+(x.occorrenze_anno||12)+' volte l’anno · '+fonteDoc(x)+(x.nota ? ' · '+h(x.nota) : '')+'</p><label>Importo per volta (quota personale)<input id="f_imp" inputmode="decimal" value="'+h(fmtNum(x.importo, 2))+'"></label><label>Giorno del mese (vuoto = senza data, “fine” = ultimo giorno)<input id="f_giorno" value="'+h(x.giorno == null ? '' : x.giorno)+'"></label><label>Mesi in cui cade (numeri separati da virgola; vuoto = tutti)<input id="f_mesi" value="'+h(Array.isArray(x.mesi) ? x.mesi.join(', ') : '')+'"></label><p class="sotto">Importi e date sono dati reali: se cambia la stima annua, aggiorna anche il BUDGET.</p>'; }
-  else if (s.tipo === 'apri_mese') { const m = meseDi(oggi()), st = stipendioAtteso(iso(m.inizio)); t = 'Apri il mese '+etichettaMese(m);
-    c = '<label>Stipendio netto accreditato il '+dataBreve(accredito(m.inizio.getFullYear(), m.inizio.getMonth()))+'<input id="f_imp" inputmode="decimal" value="'+h(st ? fmtNum(st.importo, 0) : '')+'"></label><p class="sotto">Stima dal '+(st ? fonte(st.chiave) : 'BUDGET §1')+': sostituiscila con il netto reale. Mensilità aggiuntive e premio si registrano a parte.</p>'+
+  else if (s.tipo === 'apri_mese') { const m = meseDi(oggi()); t = 'Apri il mese '+etichettaMese(m);
+    c = '<p class="sotto">Lo stipendio non si inserisce: la chiusura lo legge dall’estratto del conto personale (BUDGET §10.3).</p>'+
       ordinati('buste').filter(b => b.tipo === 'mensile').map(b => riga('Alimento “'+h(b.nome)+'”', eur(P(b.param)))).join('')+'<p class="sotto">Se parti a mese iniziato, la prima chiusura non è calcolabile: manca la fotografia del 9 precedente.</p>'; ok = 'Apri il mese'; }
   else if (s.tipo === 'fissa_importo') { const pr = proponiImportoDaInvestire(), d = destinazioni(); t = 'Importo da investire';
     c = '<p class="sotto">Liquidità − fondo emergenza − riserva casa − giacenza operativa − saldo delle voci di budget, alla fotografia del 9 che precede l’avvio (INVESTIMENTI §2).</p>'+d.righe.map(r => riga(h(r.nome), eur0(r.valore))).join('')+(pr == null ? '<p class="sotto warn">Mancano dei saldi: completa i conti prima di fissare l’importo.</p>' : '')+'<label>Importo fissato<input id="f_imp" inputmode="decimal" value="'+h(pr != null ? fmtNum(pr, 0) : '')+'"></label>'; ok = 'Fissa l’importo'; }
@@ -1234,8 +1270,8 @@ const AZ = {
     if (await scrivi(() => s.pend ? confermaLettura('fondo_pensione', s.pend, d) : aggiungi('fondo_pensione', Object.assign({ fonte:'manuale', stato:'confermato' }, d)))) chiudiSheet(); },
   async fissa_ok(){ const s = ui.sheet, imp = num(val('f_imp')), g = val('f_giorno').trim().toLowerCase(), ms = val('f_mesi').split(/[,\s]+/).map(Number).filter(n => n >= 1 && n <= 12); if (!(imp >= 0)) return avviso('Controlla l’importo.'); const giorno = g === '' ? null : (g === 'fine' ? 'fine' : Number(g)); if (giorno !== null && giorno !== 'fine' && !(giorno >= 1 && giorno <= 31)) return avviso('Il giorno va da 1 a 31, oppure “fine”.');
     if (await scrivi(() => aggiorna('spese_fisse', s.id, { importo:r2(imp), giorno, mesi: ms.length ? ms : null, modificato_il:iso(oggi()) }))) chiudiSheet(); },
-  async apri_mese_ok(){ const m = meseDi(oggi()); if (S.a.mesi[m.id]) return chiudiSheet(); const st = num(val('f_imp')), data = iso(m.inizio);
-    if (await scrivi(async () => { await metti('mesi', m.id, { stato:'aperto', inizio:data, fine:iso(m.fine), aperto_il:iso(oggi()) }); if (st > 0) await aggiungi('movimenti', { tipo:'entrata', sottotipo:'stipendio', importo:r2(st), data:iso(accredito(m.inizio.getFullYear(), m.inizio.getMonth())), descrizione:'Stipendio', fonte:'manuale', stato:'confermato' });
+  async apri_mese_ok(){ const m = meseDi(oggi()); if (S.a.mesi[m.id]) return chiudiSheet(); const data = iso(m.inizio);
+    if (await scrivi(async () => { await metti('mesi', m.id, { stato:'aperto', inizio:data, fine:iso(m.fine), aperto_il:iso(oggi()) });
       for (const b of ordinati('buste')) { if (b.tipo !== 'mensile') continue; const imp = P(b.param); if (imp > 0) await aggiungi('movimenti', { tipo:'alimentazione', busta:b.id, importo:imp, data, descrizione:'Alimentazione del mese', fonte:'app', stato:'confermato' }); } })) chiudiSheet(); },
   async fissa_importo_ok(){ const imp = num(val('f_imp')); if (!(imp > 0)) return avviso('Indica l’importo.'); if (await scrivi(() => aggiorna('destinazioni', 'da_investire', { importo_fissato:r2(imp), data_fotografia:iso(oggi()) }))) chiudiSheet(); },
   async acquisto_ok(){ const s = ui.sheet, imp = num(val('f_imp')), data = val('f_data'); if (!(imp > 0) || !isData(data)) return avviso('Controlla importo e data.'); const pi = pianoIngresso(), vm = versamentoMensile();
@@ -1254,7 +1290,7 @@ const AZ = {
   recupero(el){ ui.chius.recupero = el.dataset.v; },
   async chiudi_mese(el){ const id = el.dataset.id, c = chiusuraCon(id); if (!c.pronta) return;
     if (await scrivi(async () => { if (c.nonRegistrate > 0 && c.busta) await aggiungi('movimenti', { tipo:'non_registrate', busta:c.busta.id, importo:c.nonRegistrate, data:c.d1, descrizione:'Spese non registrate, chiusura '+etichettaMese(c.mese), fonte:'chiusura', stato:'confermato' });
-      await aggiorna('mesi', id, { stato:'chiuso', chiuso_il:iso(oggi()), liquidita_inizio:c.L0, liquidita_fine:c.L1, entrate:c.entrate, investito:c.investito, spesa_reale:c.spesaReale, uscite_fisse:c.fisse, segnalate:c.segnalate, non_registrate:c.nonRegistrate, saldo_busta_quotidiana:c.saldoDopo, recupero: c.saldoDopo < 0 ? (ui.chius.recupero === 'importo' ? 'correggere_importo_busta' : 'mese_successivo') : null }); })) { ui.chius = {}; avviso('Mese chiuso.'); } },
+      await aggiorna('mesi', id, { stato:'chiuso', chiuso_il:iso(oggi()), liquidita_inizio:c.L0, liquidita_fine:c.L1, entrate:c.entrate, entrate_origine: ui.chius.entrate != null && ui.chius.entrate !== '' ? 'corretta a mano' : 'estratti', investito:c.investito, investito_origine: ui.chius.investito != null && ui.chius.investito !== '' ? 'corretto a mano' : 'estratti e operazioni', spesa_reale:c.spesaReale, uscite_fisse:c.fisse, segnalate:c.segnalate, non_registrate:c.nonRegistrate, saldo_busta_quotidiana:c.saldoDopo, recupero: c.saldoDopo < 0 ? (ui.chius.recupero === 'importo' ? 'correggere_importo_busta' : 'mese_successivo') : null }); })) { ui.chius = {}; avviso('Mese chiuso.'); } },
   async chiudi_senza(el){ if (await scrivi(() => aggiorna('mesi', el.dataset.id, { stato:'chiuso', chiuso_il:iso(oggi()), senza_conteggio:true }))) { ui.chius = {}; avviso('Mese chiuso senza conteggio.'); } },
   mens_mod(){ ui.mens.modifica = !ui.mens.modifica; ui.mens.mod = ui.mens.modifica ? {} : null; },
   async mens_ok(){ const x = mensCorrente(), p = x.prop; if (Math.abs(x.differenza) > 0.5 || !(x.imp > 0)) return; const nome = TIPI_MENSILITA[p.tipo];
@@ -1668,7 +1704,7 @@ function daFare(){
   const att = numInAttesa();
   if (att) norm.push({ titolo: att === 1 ? '1 dato letto da confermare' : att+' dati letti da confermare', testo:'Finché non li confermi non entrano nei conti.', btn:['Rivedi','go','assistente'] });
   const m = meseDi(t);
-  if (!S.a.mesi[m.id]) norm.push({ titolo:'Apri il mese '+etichettaMese(m), testo:'Registri lo stipendio e ricarichi le voci mensili.', fonte:'BUDGET §10.1', btn:['Apri il mese','sheet','apri_mese'] });
+  if (!S.a.mesi[m.id]) norm.push({ titolo:'Apri il mese '+etichettaMese(m), testo:'Ricarichi le voci mensili.', fonte:'BUDGET §10.1', btn:['Apri il mese','sheet','apri_mese'] });
   const mc = meseDaChiudere();
   if (mc) { const mm = meseDaId(mc); norm.push({ titolo:'Fotografia del '+dataBreve(mm.fine)+' e chiusura', testo:'Inserisci i saldi del '+dataBreve(mm.fine)+' e chiudi il mese '+etichettaMese(mm)+'.', fonte:'BUDGET §10.3', btn:['Chiudi il mese','go','chiusura'] }); }
   const pi = pianoIngresso(), primo = PS('investimenti.ingresso.primo_mese');
@@ -3086,7 +3122,7 @@ const _render3k = render; render = function(){ try { migra3k(); } catch (e) { co
   const m = TASSONOMIA.find(x => x[0] === 'nonconsumi'); m[2].splice(1, 0, s); MACRO.nonconsumi.subs.splice(1, 0, s[0]); })();
 
 /* ================= FASE 3m: DUBBI RISOLVIBILI CON UN TOCCO, VERSIONE VISIBILE ================= */
-const VERSIONE_APP = '18/12/2026 · 3 finale (correzione 2)';
+const VERSIONE_APP = '18/12/2026 · fase 2, punto 1';
 /* Nome più chiaro per le partite di giro */
 (function(){ const n = 'Soldi di altri (partita di giro)'; CAT['nc.terzi'].nome = n; const m = TASSONOMIA.find(x => x[0] === 'nonconsumi'); const s = m[2].find(x => x[0] === 'nc.terzi'); if (s) s[1] = n;
   CAT['nc.terzi'].sin = ['soldi di altri','per conto di altri','partita di giro','girato','girata','restituito','restituiti','anticipato per altri','rimborso girato','terzi']; })();
@@ -3404,6 +3440,14 @@ const _vOggi7 = VISTE.oggi;
 VISTE.oggi = function(){ let o = _vOggi7();
   if (!o.includes('href="#estratto"')) o = o.replace('<a class="btn" href="#spese">Spese del mese</a>', '<a class="btn" href="#spese">Spese del mese</a><a class="btn" href="#estratto">Estratti conto</a><a class="btn" href="#cassetti">Cassetti</a>');
   return o.replace(/<a class="btn" href="#(\w+)">([^<]+)<\/a>/g, (m, k, n) => SCHEDE_PIANO[k] ? '<a class="btn scheda" href="#'+k+'"><span class="ico-sez t-'+SCHEDE_PIANO[k][1]+'">'+ico(SCHEDE_PIANO[k][0], 18)+'</span><span>'+n+'</span></a>' : m); };
+
+/* ================= FASE 2 · PUNTO 1: ENTRATE DAGLI ESTRATTI (BUDGET §10.3, decisione del 18/12/2026) ================= */
+/* Liquidità su Scalable: resti degli acquisti con azioni intere. È liquidità personale: senza questo conto, alla chiusura sembrerebbero spesi. */
+function migraScalable(){
+  if (S.migratoScal || !S.pronto || !S.a.conti || !Object.keys(S.a.conti).length || S.a.conti.scalable_liquidita) return; S.migratoScal = true;
+  scrivi(() => metti('conti', 'scalable_liquidita', { nome:'Liquidità Scalable', classe:'liquidita', tipo:'cassa', param_quota:'budget.quota.conto_personale', ordine:4.5, documento:'INVESTIMENTI', sezione:'2', nota:'Liquidità non investita sul conto titoli: resti degli acquisti con azioni intere', versione:'2026-12-18' }));
+}
+const _render2p1 = render; render = function(){ try { migraScalable(); } catch (e) { console.error(e); } return _render2p1(); }; window.render = render;
 </script>
 </body>
 </html>

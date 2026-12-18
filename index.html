@@ -3086,7 +3086,7 @@ const _render3k = render; render = function(){ try { migra3k(); } catch (e) { co
   const m = TASSONOMIA.find(x => x[0] === 'nonconsumi'); m[2].splice(1, 0, s); MACRO.nonconsumi.subs.splice(1, 0, s[0]); })();
 
 /* ================= FASE 3m: DUBBI RISOLVIBILI CON UN TOCCO, VERSIONE VISIBILE ================= */
-const VERSIONE_APP = '19/11/2026 · 3 finale (correzione 1)';
+const VERSIONE_APP = '18/12/2026 · 3 finale (correzione 2)';
 /* Nome più chiaro per le partite di giro */
 (function(){ const n = 'Soldi di altri (partita di giro)'; CAT['nc.terzi'].nome = n; const m = TASSONOMIA.find(x => x[0] === 'nonconsumi'); const s = m[2].find(x => x[0] === 'nc.terzi'); if (s) s[1] = n;
   CAT['nc.terzi'].sin = ['soldi di altri','per conto di altri','partita di giro','girato','girata','restituito','restituiti','anticipato per altri','rimborso girato','terzi']; })();
@@ -3264,12 +3264,12 @@ function indicazioneEtf(r, pf){
   return { consumo, testo:'Sovrapesato: '+(mesi <= 12 ? 'i versamenti lo riporterebbero in fascia in circa '+mesi+' mesi, ma il blocco è fuori fascia' : 'i versamenti non bastano entro 12 mesi')+'. Al ricalcolo di gennaio, se è ancora fuori fascia: vendita di circa '+eur0(vendita)+' per tornare al target, scegliendo con il criterio fiscale (POLICY §8).' };
 }
 /* Quota USA dell’azionario */
-const ETF_AZ = ['world','avws','iwqu','iwmo','exus','eimi'];
+const ETF_AZ = ['world','avws','iwqu','iwmo','exus','avem'];
 function quotaUsa(){
   const pf = portafoglio(), righe = pf.righe.filter(r => ETF_AZ.includes(r.e.id)), usaReale = pf.totale > 0;
   const pesi = {}; let tot = 0; for (const r of righe) { const w = usaReale ? r.valore : (P0('policy.quota_interna.'+r.e.id) || 0); pesi[r.e.id] = w; tot += w; }
   let somma = 0, manca = [], vecchia = null; const anno = oggi().getFullYear();
-  for (const r of righe) { const fisso = r.e.id === 'exus' || r.e.id === 'eimi'; const q = fisso ? 0 : r.e.quota_usa; if (q == null) { manca.push(r.e.nome); continue; } somma += pesi[r.e.id]*q; if (!fisso && r.e.quota_usa_data && (!vecchia || r.e.quota_usa_data < vecchia)) vecchia = r.e.quota_usa_data; }
+  for (const r of righe) { const fisso = r.e.id === 'exus' || r.e.id === 'avem'; const q = fisso ? 0 : r.e.quota_usa; if (q == null) { manca.push(r.e.nome); continue; } somma += pesi[r.e.id]*q; if (!fisso && r.e.quota_usa_data && (!vecchia || r.e.quota_usa_data < vecchia)) vecchia = r.e.quota_usa_data; }
   const quota = tot && !manca.length ? somma/tot : null, lmin = pv10('policy.usa.limite_min', 52), lmax = pv10('policy.usa.limite_max', 56), tmin = pv10('policy.usa.tolleranza_min', 50), tmax = pv10('policy.usa.tolleranza_max', 58), sp = pv10('policy.usa.spostamento_max', 2);
   let azione = null; if (quota != null) { if (quota < tmin) azione = 'Sotto il '+tmin+'%: sposta fino a '+sp+' punti della proporzione interna da EXUS a MSCI World, con i versamenti.'; else if (quota > tmax) azione = 'Sopra il '+tmax+'%: sposta fino a '+sp+' punti della proporzione interna da MSCI World a EXUS, con i versamenti.'; }
   return { righe, pesi, tot, quota, manca, vecchia, aggiornata: vecchia && vecchia >= anno+'-01-01', lmin, lmax, tmin, tmax, sp, azione, usaReale };
@@ -3277,8 +3277,8 @@ function quotaUsa(){
 function cardUsa(){
   const u = quotaUsa(), st = u.quota == null ? ['da inserire','ambra'] : (u.quota < u.tmin || u.quota > u.tmax ? ['fuori tolleranza','corallo'] : (u.quota < u.lmin || u.quota > u.lmax ? ['nella tolleranza','ambra'] : ['nel limite','verde']));
   return '<section class="card"><div class="card-testa"><h2>Quota USA dell’azionario</h2>'+chip(st[0], st[1])+'</div>'+
-    (u.quota != null ? '<div class="eroe-num nero"><strong>'+fmtNum(u.quota,1)+'%</strong><span>limite '+u.lmin+'–'+u.lmax+'%, si interviene solo fuori dal '+u.tmin+'–'+u.tmax+'%</span></div>'+barraFascia(u.quota, (u.lmin+u.lmax)/2, (u.lmax-u.lmin)/2, 100, (u.tmax-u.tmin)/2) : '<p class="sotto">Inserisci la quota USA dei 4 ETF che ne contengono, dai factsheet aggiornati: EXUS ed EIMI non hanno USA.</p>')+
-    '<div class="elenco fitto">'+u.righe.map(r => riga(h(r.e.nome)+' <span class="sotto">'+(u.tot ? fmtNum(u.pesi[r.e.id]/u.tot*100,0)+'% dell’azionario' : '')+'</span>', (r.e.id === 'exus' || r.e.id === 'eimi') ? '0%' : (r.e.quota_usa != null ? fmtNum(r.e.quota_usa,1)+'%' : '—'))).join('')+'</div>'+
+    (u.quota != null ? '<div class="eroe-num nero"><strong>'+fmtNum(u.quota,1)+'%</strong><span>limite '+u.lmin+'–'+u.lmax+'%, si interviene solo fuori dal '+u.tmin+'–'+u.tmax+'%</span></div>'+barraFascia(u.quota, (u.lmin+u.lmax)/2, (u.lmax-u.lmin)/2, 100, (u.tmax-u.tmin)/2) : '<p class="sotto">Inserisci la quota USA dei 4 ETF che ne contengono, dai factsheet aggiornati: EXUS e AVEM non hanno USA.</p>')+
+    '<div class="elenco fitto">'+u.righe.map(r => riga(h(r.e.nome)+' <span class="sotto">'+(u.tot ? fmtNum(u.pesi[r.e.id]/u.tot*100,0)+'% dell’azionario' : '')+'</span>', (r.e.id === 'exus' || r.e.id === 'avem') ? '0%' : (r.e.quota_usa != null ? fmtNum(r.e.quota_usa,1)+'%' : '—'))).join('')+'</div>'+
     (u.azione ? '<p class="sotto warn">'+h(u.azione)+' La nuova proporzione va scritta nel POLICY §7 e poi nei parametri.</p>' : (u.quota != null ? '<p class="sotto">Nessun intervento.</p>' : ''))+
     '<button class="btn" data-act="sheet" data-sheet="quota_usa">Aggiorna dai factsheet</button>'+
     fonteRiga('Pesi '+(u.usaReale ? 'attuali' : 'delle proporzioni interne')+' degli ETF azionari. Controllo a ogni ricalcolo di gennaio · POLICY §3 e §8.'+(u.vecchia ? ' Dati del '+dataMedia(u.vecchia)+'.' : ''))+'</section>';
